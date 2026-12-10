@@ -6941,20 +6941,37 @@ bool Item_func_member_of::fix_length_and_dec(THD *thd)
     return true;
 
   set_maybe_null();
+  return create_helpers(thd);
+}
 
-  if (args[1]->collation.collation != &my_charset_utf8mb4_bin)
+
+/*
+  Build the hidden JSON_QUOTE(args[0]) and JSON_CONTAINS(args[1], ...)
+  items that val_bool() evaluates.  They are not in args[], so each copy
+  of this item needs its own (see deep_copy()).
+*/
+bool Item_func_member_of::create_helpers(THD *thd)
+{
+  /*
+    JSON_CONTAINS compares bytes, so it gets the array in utf8mb4.  args[1]
+    itself is not replaced, so that this item still equals the same
+    expression written elsewhere, e.g. in GROUP BY.
+  */
+  Item *container= args[1];
+  container_conv= NULL;
+  if (args[1]->collation.collation != &my_charset_utf8mb4_bin &&
+      args[1]->needs_charset_converter(&my_charset_utf8mb4_bin))
   {
-    Item *conv= args[1]->safe_charset_converter(thd, &my_charset_utf8mb4_bin);
-    if (conv && conv != args[1])
-    {
-      if (conv->fix_fields(thd, &conv))
-        return true;
-      thd->change_item_tree(&args[1], conv);
-    }
+    Item *conv= new (thd->mem_root)
+      Item_func_conv_charset(thd, args[1], &my_charset_utf8mb4_bin);
+    if (!conv || conv->fix_fields(thd, &conv))
+      return true;
+    container_conv= static_cast<Item_func *>(conv);
+    container= conv;
   }
 
   List<Item> contains_args;
-  if (contains_args.push_back(args[1], thd->mem_root))
+  if (contains_args.push_back(container, thd->mem_root))
     return true;
 
   /*
@@ -6981,11 +6998,28 @@ bool Item_func_member_of::fix_length_and_dec(THD *thd)
     return true;
   /* Propagate used-tables/const state from the freshly fixed arguments. */
   jc->used_tables_and_const_cache_init();
-  jc->used_tables_and_const_cache_join(args[1]);
+  jc->used_tables_and_const_cache_join(container);
   jc->used_tables_and_const_cache_join(json_quote_item);
   json_contains_item= jc;
 
   return false;
+}
+
+
+/*
+  The copy gets its own helper items, built from its own copied arguments,
+  like Item_func_in::deep_copy() does for its comparators.  With shared
+  helpers, walk() on the copy reached the original's arguments: condition
+  pushdown into a derived table cleans up the pushed copy, and that also
+  cleaned up the original select-list columns.
+*/
+Item *Item_func_member_of::deep_copy(THD *thd) const
+{
+  Item_func_member_of *copy=
+    static_cast<Item_func_member_of *>(Item_func_opt_neg::deep_copy(thd));
+  if (copy && copy->create_helpers(thd))
+    return nullptr;
+  return copy;
 }
 
 
@@ -7018,7 +7052,10 @@ Item *Item_func_member_of::transform(THD *thd, Item_transformer transformer, uch
       static_cast<Item_func*>(json_quote_item)->arguments()[0]= args[0];
     if (json_contains_item && json_contains_item->type() == Item::FUNC_ITEM)
     {
-      static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
+      if (container_conv)
+        container_conv->arguments()[0]= args[1];
+      else
+        static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
       static_cast<Item_func*>(json_contains_item)->arguments()[1]= json_quote_item;
     }
   }
@@ -7040,7 +7077,10 @@ void Item_func_member_of::update_used_tables()
   {
     if (json_contains_item->type() == Item::FUNC_ITEM)
     {
-      static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
+      if (container_conv)
+        container_conv->arguments()[0]= args[1];
+      else
+        static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
       static_cast<Item_func*>(json_contains_item)->arguments()[1]= json_quote_item;
     }
     json_contains_item->update_used_tables();
