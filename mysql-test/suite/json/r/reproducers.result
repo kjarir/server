@@ -296,3 +296,100 @@ SELECT id FROM t1 WHERE id % 3 = 0;
 id
 3
 DROP TABLE t1;
+#
+# MDEV-43542 Assertion `fixed()' failed in Item_func_conv_charset::val_str
+# when a constant MEMBER OF is combined with a column in a pushed-down
+# derived condition
+#
+SET @old_character_set_connection= @@character_set_connection;
+SET character_set_connection= latin1;
+CREATE TABLE t1 (a INT);
+INSERT INTO t1 VALUES (1),(2);
+SELECT * FROM (SELECT a, 'b1' MEMBER OF ('[]') AND a AS m FROM t1 GROUP BY a) dt WHERE dt.m IS NULL;
+a	m
+SELECT * FROM (SELECT a, 3 MEMBER OF ('[]') = a AS m FROM t1 GROUP BY a) dt WHERE dt.m;
+a	m
+SELECT * FROM (SELECT a, 3 MEMBER OF ('[3]') = a AS m FROM t1 GROUP BY a) dt WHERE dt.m;
+a	m
+1	1
+SELECT a FROM t1 GROUP BY a HAVING 'b1' MEMBER OF ('["b1"]') AND a = 2;
+a
+2
+DROP TABLE t1;
+SET character_set_connection= @old_character_set_connection;
+#
+# MDEV-43493 ALTER TABLE RENAME COLUMN / CHANGE renames columns inside
+# MEMBER OF twice: generated columns and CHECK use the wrong column
+#
+CREATE TABLE t1 (a INT, b INT, j JSON,
+v INT AS (a MEMBER OF (j)),
+c INT AS (JSON_CONTAINS(j, JSON_QUOTE(a))),
+CHECK (a MEMBER OF (j)));
+INSERT INTO t1 (a, b, j) VALUES (1, 2, '[1]');
+ALTER TABLE t1 RENAME COLUMN a TO b, RENAME COLUMN b TO a;
+SELECT b, a, v, c FROM t1;
+b	a	v	c
+1	2	1	1
+SHOW CREATE TABLE t1;
+Table	Create Table
+t1	CREATE TABLE `t1` (
+  `b` int(11) DEFAULT NULL,
+  `a` int(11) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  `v` int(11) GENERATED ALWAYS AS (`b` member of (`j`)) VIRTUAL,
+  `c` int(11) GENERATED ALWAYS AS (json_contains(`j`,json_quote(`b`))) VIRTUAL,
+  CONSTRAINT `CONSTRAINT_1` CHECK (`b` member of (`j`))
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+DROP TABLE t1;
+CREATE TABLE t1 (a INT, b INT, j JSON, v INT AS (a MEMBER OF (j)), c INT AS (a IN (1,2)));
+ALTER TABLE t1 CHANGE a b INT, CHANGE b c2 INT;
+SHOW CREATE TABLE t1;
+Table	Create Table
+t1	CREATE TABLE `t1` (
+  `b` int(11) DEFAULT NULL,
+  `c2` int(11) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  `v` int(11) GENERATED ALWAYS AS (`b` member of (`j`)) VIRTUAL,
+  `c` int(11) GENERATED ALWAYS AS (`b` in (1,2)) VIRTUAL
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+DROP TABLE t1;
+#
+# MDEV-43492 Nested MEMBER OF takes exponential time to optimize (about
+# 3x per level), the query cannot be killed
+#
+CREATE TABLE t1 (a INT);
+INSERT INTO t1 VALUES (1),(2);
+SET @t0= SYSDATE(6);
+# 20 levels of nesting
+m
+1
+a
+1
+a
+1
+SELECT TIMESTAMPDIFF(SECOND, @t0, SYSDATE(6)) > 30 AS slow;
+slow
+0
+DROP TABLE t1;
+#
+# MDEV-43491 Stack overflow (SIGSEGV) in
+# Item_func_json_contains::json_value_eq / json_array_eq: MEMBER OF with
+# a deeply nested JSON candidate
+#
+CREATE TABLE t1 (id INT, c JSON, a JSON);
+SELECT c MEMBER OF (a) AS m, c NOT MEMBER OF (a) AS n FROM t1 WHERE id = 1;
+m	n
+1	0
+SELECT JSON_CONTAINS(a, c) FROM t1 WHERE id = 2;
+ERROR HY000: Thread stack overrun
+SELECT c MEMBER OF (a) FROM t1 WHERE id = 2;
+ERROR HY000: Thread stack overrun
+SELECT c NOT MEMBER OF (a) FROM t1 WHERE id = 2;
+ERROR HY000: Thread stack overrun
+SELECT c MEMBER OF (a) FROM t1 WHERE id = 3;
+ERROR HY000: Thread stack overrun
+# The server is still fine
+SELECT c MEMBER OF (a) AS m FROM t1 WHERE id = 1;
+m
+1
+DROP TABLE t1;

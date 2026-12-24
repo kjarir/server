@@ -1720,6 +1720,11 @@ static int find_key_in_object(json_engine_t *j, json_string_t *key)
 bool Item_func_json_contains::json_array_eq(json_engine_t *a, json_engine_t *b)
 {
   json_engine_t loc_a= *a, loc_b= *b;
+
+  /* Recursive for nested arrays, through json_value_eq() */
+  if (check_stack_overrun(current_thd, STACK_MIN_SIZE, NULL))
+    return false;                               // The error is already set
+
   while (json_scan_next(&loc_a) == 0 && json_scan_next(&loc_b) == 0)
   {
     if (loc_a.state == JST_ARRAY_END && loc_b.state == JST_ARRAY_END)
@@ -7027,10 +7032,8 @@ bool Item_func_member_of::create_helpers(THD *thd)
 
 /*
   The copy gets its own helper items, built from its own copied arguments,
-  like Item_func_in::deep_copy() does for its comparators.  With shared
-  helpers, walk() on the copy reached the original's arguments: condition
-  pushdown into a derived table cleans up the pushed copy, and that also
-  cleaned up the original select-list columns.
+  like Item_func_in::deep_copy() does for its comparators.  Shared helpers
+  would evaluate the original's arguments instead of the copied ones.
 */
 Item *Item_func_member_of::deep_copy(THD *thd) const
 {
@@ -7042,68 +7045,62 @@ Item *Item_func_member_of::deep_copy(THD *thd) const
 }
 
 
-bool Item_func_member_of::walk(Item_processor processor, void *arg, item_walk_flags flags)
+/*
+  Point the hidden helper items at the current args[], after the optimizer
+  has replaced some of them.
+*/
+void Item_func_member_of::relink_helpers()
 {
-  /*
-    Item 9: Explicitly walk json_contains_item (and transitively json_quote_item
-    which lives inside it) because these internal helper items are NOT in the
-    args[] array that Item_func_or_sum::walk() iterates via walk_args().
-    Item_func_member_of::args[] contains only {args[0]=candidate, args[1]=container};
-    the helper items are hidden children that would be completely skipped without
-    this explicit call.  Removing it causes processors such as used_tables and
-    equal-field propagation to miss those items.
-
-    Call through Item_func_opt_neg (immediate parent) instead of Item_bool_func
-    for the same reason as fix_length_and_dec and transform.
-  */
-  if (json_contains_item && json_contains_item->walk(processor, arg, flags))
-    return true;
-  return Item_func_opt_neg::walk(processor, arg, flags);
+  if (!json_contains_item)
+    return;                                     // Not fixed yet
+  json_quote_item->arguments()[0]= args[0];
+  if (container_conv)
+    container_conv->arguments()[0]= args[1];
+  else
+    json_contains_item->arguments()[0]= args[1];
 }
+
 
 Item *Item_func_member_of::transform(THD *thd, Item_transformer transformer, uchar *arg)
 {
   DBUG_ASSERT(!thd->stmt_arena->is_stmt_prepare());
   Item *res= Item_bool_func::transform(thd, transformer, arg);
-  if (res && res == this)
-  {
-    if (json_quote_item && json_quote_item->type() == Item::FUNC_ITEM)
-      static_cast<Item_func*>(json_quote_item)->arguments()[0]= args[0];
-    if (json_contains_item && json_contains_item->type() == Item::FUNC_ITEM)
-    {
-      if (container_conv)
-        container_conv->arguments()[0]= args[1];
-      else
-        static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
-      static_cast<Item_func*>(json_contains_item)->arguments()[1]= json_quote_item;
-    }
-  }
+  if (res == this)
+    relink_helpers();
   return res;
 }
 
+
+Item *Item_func_member_of::propagate_equal_fields(THD *thd, const Context &ctx,
+                                                  COND_EQUAL *cond)
+{
+  Item *res= Item_func::propagate_equal_fields(thd, ctx, cond);
+  relink_helpers();
+  return res;
+}
 
 
 void Item_func_member_of::update_used_tables()
 {
   Item_func_opt_neg::update_used_tables();
-  if (json_quote_item)
+  if (!json_contains_item)
+    return;                                     // Not fixed yet
+  relink_helpers();
+  /*
+    args[] are up to date now, so only join them.  update_used_tables() of
+    the helpers would update args[] again, and the time would grow
+    exponentially with the nesting of MEMBER OF.
+  */
+  json_quote_item->used_tables_and_const_cache_init();
+  json_quote_item->used_tables_and_const_cache_join(args[0]);
+  if (container_conv)
   {
-    if (json_quote_item->type() == Item::FUNC_ITEM)
-      static_cast<Item_func*>(json_quote_item)->arguments()[0]= args[0];
-    json_quote_item->update_used_tables();
+    container_conv->used_tables_and_const_cache_init();
+    container_conv->used_tables_and_const_cache_join(args[1]);
   }
-  if (json_contains_item)
-  {
-    if (json_contains_item->type() == Item::FUNC_ITEM)
-    {
-      if (container_conv)
-        container_conv->arguments()[0]= args[1];
-      else
-        static_cast<Item_func*>(json_contains_item)->arguments()[0]= args[1];
-      static_cast<Item_func*>(json_contains_item)->arguments()[1]= json_quote_item;
-    }
-    json_contains_item->update_used_tables();
-  }
+  json_contains_item->used_tables_and_const_cache_init();
+  json_contains_item->used_tables_and_const_cache_join(args[1]);
+  json_contains_item->used_tables_and_const_cache_join(json_quote_item);
 }
 
 
