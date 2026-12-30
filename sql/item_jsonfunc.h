@@ -266,7 +266,8 @@ protected:
   JSON_QUOTE() in two ways:
   - SQL NULL becomes the JSON null literal, so that
     NULL MEMBER OF ('[null]') is 1;
-  - a JSON-typed candidate is already a JSON value and is returned as is.
+  - a JSON-typed candidate is already a JSON value and is only converted to
+    utf8mb4.
 */
 class Item_func_member_of_candidate: public Item_func_json_quote
 {

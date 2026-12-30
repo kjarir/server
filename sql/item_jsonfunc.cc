@@ -1091,7 +1091,7 @@ bool Item_func_member_of_candidate::fix_length_and_dec(THD *thd)
   if (Item_func_json_quote::fix_length_and_dec(thd))
     return TRUE;
   /*
-    A JSON-typed candidate is returned as is.  SQL NULL is returned as the
+    A JSON-typed candidate keeps its length.  SQL NULL is returned as the
     4-character literal null and a boolean as true or false, which must fit
     even when the argument length is shorter (e.g. a NULL literal or TRUE).
   */
@@ -1116,9 +1116,21 @@ String *Item_func_member_of_candidate::val_str(String *str)
       err= str->copy(STRING_WITH_LEN("false"), &my_charset_utf8mb4_bin);
     res= err ? NULL : str;
   }
+  else if (json_passthrough)
+  {
+    uint errors;
+    res= args[0]->val_str(&tmp_s);
+    /*
+      JSON_CONTAINS compares bytes, so convert the candidate to utf8mb4, as
+      the array is.  Binary is only marked as utf8mb4.  A value that cannot be
+      converted is returned as is, for JSON_CONTAINS to report the character.
+    */
+    if (res && !my_charset_same(res->charset(), &my_charset_utf8mb4_bin) &&
+        !str->copy(res, &my_charset_utf8mb4_bin, &errors) && !errors)
+      res= str;
+  }
   else
-    res= json_passthrough ? args[0]->val_str(&tmp_s)
-                          : Item_func_json_quote::val_str(str);
+    res= Item_func_json_quote::val_str(str);
   if (args[0]->null_value)
   {
     if (str->copy(STRING_WITH_LEN("null"), &my_charset_utf8mb4_bin))
