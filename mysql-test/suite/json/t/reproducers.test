@@ -272,3 +272,46 @@ SELECT c MEMBER OF (a) FROM t1 WHERE id = 3;
 --echo # The server is still fine
 SELECT c MEMBER OF (a) AS m FROM t1 WHERE id = 1;
 DROP TABLE t1;
+
+--echo #
+--echo # MDEV-43506 MEMBER OF with an object candidate tests containment instead
+--echo # of equality
+--echo #
+--echo # An extra key in the array element, at any level
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"b":2}]') AS x1;
+SELECT JSON_OBJECT('a',1,'b',2) MEMBER OF ('[{"a":1}]') AS x2;
+SELECT JSON_OBJECT() MEMBER OF ('[{"a":1}]') AS x3;
+SELECT JSON_OBJECT('k',JSON_OBJECT('a',1)) MEMBER OF ('[{"k":{"a":1,"b":2}}]') AS x4;
+SELECT JSON_ARRAY(JSON_OBJECT('a',1)) MEMBER OF ('[[{"a":1,"b":2}]]') AS x5;
+--echo # An array inside the object
+SELECT JSON_OBJECT('a',JSON_ARRAY(1,2)) MEMBER OF ('[{"a":[1,2]}]') AS a1;
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[1]}]') AS a2;
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[1,2]}]') AS a3;
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[[1]]}]') AS a4;
+--echo # Equal objects: any key order, any position in the array
+SELECT JSON_OBJECT('b',2,'a',1) MEMBER OF ('[{"a":1,"b":2}]') AS e1;
+SELECT JSON_OBJECT() MEMBER OF ('[{}]') AS e2;
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"b":2},{"b":[{}]},{"a":1}]') AS e3;
+SELECT JSON_OBJECT('a',JSON_OBJECT('b',JSON_ARRAY(1),'c',2)) MEMBER OF ('[0,{"a":{"c":2,"b":[1]}}]') AS e4;
+SELECT JSON_COMPACT('{"a":{},"b":[1,2]}') MEMBER OF ('[{"a":{},"b":[1,2]}]') AS e5;
+SELECT JSON_COMPACT('{"a":[],"b":{"c":1,"d":2}}') MEMBER OF ('[{"b":{"d":2,"c":1},"a":[]}]') AS e6;
+--echo # A repeated key is compared too
+SELECT JSON_OBJECT('a',1,'a',2) MEMBER OF ('[{"a":1,"a":2}]') AS r1;
+SELECT JSON_OBJECT('a',1,'a',1) MEMBER OF ('[{"a":1,"b":2}]') AS r2;
+SELECT JSON_OBJECT('a',1,'b',2) MEMBER OF ('[{"a":1,"a":1}]') AS r3;
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"a":1}]') AS r4;
+--echo # A single object instead of an array
+SELECT JSON_OBJECT('a',1) MEMBER OF ('{"a":1,"b":2}') AS s1;
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('{"a":[1]}') AS s2;
+--echo # JSON_CONTAINS() still tests containment
+SELECT JSON_CONTAINS('[{"a":1,"b":2}]', '{"a":1}') AS c1;
+SELECT JSON_CONTAINS('{"a":[1,2]}', '{"a":[1]}') AS c2;
+--echo # Malformed objects
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1') AS m1;
+SELECT JSON_OBJECT('a',1) MEMBER OF ('{"a":1') AS m2;
+CREATE TABLE t1 (j JSON);
+SET check_constraint_checks= 0;
+INSERT INTO t1 VALUES ('{"a":1'), ('{"a":{"b":x}}');
+SET check_constraint_checks= DEFAULT;
+SELECT j, j MEMBER OF ('[{"a":1},{"a":{"b":1}}]') AS m3 FROM t1;
+DROP TABLE t1;
