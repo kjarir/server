@@ -1216,6 +1216,18 @@ public:
   Item *propagate_equal_fields(THD *thd, const Context &ctx,
                                COND_EQUAL *cond) override;
   void update_used_tables() override;
+  /*
+    Only a NULL array gives NULL.  A NULL candidate is compared as the JSON
+    null, so the result can be true for it.
+  */
+  table_map not_null_tables() const override
+  { return args[1]->not_null_tables(); }
+  bool find_not_null_fields(table_map allowed) override
+  {
+    if (!(~allowed & used_tables()))
+      args[1]->find_not_null_fields(allowed);
+    return false;
+  }
 };
 
 

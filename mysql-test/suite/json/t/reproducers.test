@@ -349,3 +349,43 @@ SET check_constraint_checks= DEFAULT;
 SELECT HEX(c), c MEMBER OF ('["?"]') AS e1 FROM t1;
 DROP TABLE t1;
 SET character_set_connection= @old_character_set_connection;
+
+--echo #
+--echo # MDEV-43494 MEMBER OF is treated as null-rejecting although a NULL
+--echo # candidate matches JSON null: rows lost with not_null_range_scan and
+--echo # LEFT JOIN
+--echo #
+CREATE TABLE t1 (a INT, b INT, KEY(a));
+INSERT INTO t1 VALUES (NULL,1),(1,2),(2,3),(NULL,4),(3,5);
+SET optimizer_switch='not_null_range_scan=on';
+--sorted_result
+SELECT * FROM t1 WHERE a MEMBER OF ('[null,2]');
+--sorted_result
+SELECT * FROM t1 WHERE a NOT MEMBER OF ('[1,2]');
+SET optimizer_switch=default;
+DROP TABLE t1;
+CREATE TABLE t1 (a INT);
+CREATE TABLE t2 (a INT, b INT, j JSON);
+INSERT INTO t1 VALUES (1),(2),(3);
+INSERT INTO t2 VALUES (1,10,'[10]'),(2,20,NULL);
+--echo # A NULL candidate: the row without a match in t2 is kept
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF ('[null,10]');
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b NOT MEMBER OF ('[10]');
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF ('[null]') OR t1.a=1;
+--echo # A NULL array: the result is NULL, so this is still an inner join
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 10 MEMBER OF (t2.j);
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 7 NOT MEMBER OF (t2.j);
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF (t2.j);
+--sorted_result
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE (10 MEMBER OF (t2.j)) IS NULL;
+EXPLAIN EXTENDED
+SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 7 NOT MEMBER OF (t2.j);
+EXPLAIN EXTENDED
+SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b NOT MEMBER OF ('[10]');
+DROP TABLE t1, t2;
