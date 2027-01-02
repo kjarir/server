@@ -393,3 +393,342 @@ SELECT c MEMBER OF (a) AS m FROM t1 WHERE id = 1;
 m
 1
 DROP TABLE t1;
+#
+# MDEV-43506 MEMBER OF with an object candidate tests containment instead
+# of equality
+#
+# An extra key in the array element, at any level
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"b":2}]') AS x1;
+x1
+0
+SELECT JSON_OBJECT('a',1,'b',2) MEMBER OF ('[{"a":1}]') AS x2;
+x2
+0
+SELECT JSON_OBJECT() MEMBER OF ('[{"a":1}]') AS x3;
+x3
+0
+SELECT JSON_OBJECT('k',JSON_OBJECT('a',1)) MEMBER OF ('[{"k":{"a":1,"b":2}}]') AS x4;
+x4
+0
+SELECT JSON_ARRAY(JSON_OBJECT('a',1)) MEMBER OF ('[[{"a":1,"b":2}]]') AS x5;
+x5
+0
+# An array inside the object
+SELECT JSON_OBJECT('a',JSON_ARRAY(1,2)) MEMBER OF ('[{"a":[1,2]}]') AS a1;
+a1
+1
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[1]}]') AS a2;
+a2
+1
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[1,2]}]') AS a3;
+a3
+0
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('[{"a":[[1]]}]') AS a4;
+a4
+0
+# Equal objects: any key order, any position in the array
+SELECT JSON_OBJECT('b',2,'a',1) MEMBER OF ('[{"a":1,"b":2}]') AS e1;
+e1
+1
+SELECT JSON_OBJECT() MEMBER OF ('[{}]') AS e2;
+e2
+1
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"b":2},{"b":[{}]},{"a":1}]') AS e3;
+e3
+1
+SELECT JSON_OBJECT('a',JSON_OBJECT('b',JSON_ARRAY(1),'c',2)) MEMBER OF ('[0,{"a":{"c":2,"b":[1]}}]') AS e4;
+e4
+1
+SELECT JSON_COMPACT('{"a":{},"b":[1,2]}') MEMBER OF ('[{"a":{},"b":[1,2]}]') AS e5;
+e5
+1
+SELECT JSON_COMPACT('{"a":[],"b":{"c":1,"d":2}}') MEMBER OF ('[{"b":{"d":2,"c":1},"a":[]}]') AS e6;
+e6
+1
+# A repeated key is compared too
+SELECT JSON_OBJECT('a',1,'a',2) MEMBER OF ('[{"a":1,"a":2}]') AS r1;
+r1
+1
+SELECT JSON_OBJECT('a',1,'a',1) MEMBER OF ('[{"a":1,"b":2}]') AS r2;
+r2
+0
+SELECT JSON_OBJECT('a',1,'b',2) MEMBER OF ('[{"a":1,"a":1}]') AS r3;
+r3
+0
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1,"a":1}]') AS r4;
+r4
+0
+# A single object instead of an array
+SELECT JSON_OBJECT('a',1) MEMBER OF ('{"a":1,"b":2}') AS s1;
+s1
+0
+SELECT JSON_OBJECT('a',JSON_ARRAY(1)) MEMBER OF ('{"a":[1]}') AS s2;
+s2
+1
+# JSON_CONTAINS() still tests containment
+SELECT JSON_CONTAINS('[{"a":1,"b":2}]', '{"a":1}') AS c1;
+c1
+1
+SELECT JSON_CONTAINS('{"a":[1,2]}', '{"a":[1]}') AS c2;
+c2
+1
+# Malformed objects
+SELECT JSON_OBJECT('a',1) MEMBER OF ('[{"a":1') AS m1;
+m1
+NULL
+Warnings:
+Warning	4037	Unexpected end of JSON text in argument 2 to function 'member of'
+SELECT JSON_OBJECT('a',1) MEMBER OF ('{"a":1') AS m2;
+m2
+NULL
+Warnings:
+Warning	4037	Unexpected end of JSON text in argument 2 to function 'member of'
+CREATE TABLE t1 (j JSON);
+SET check_constraint_checks= 0;
+INSERT INTO t1 VALUES ('{"a":1'), ('{"a":{"b":x}}');
+SET check_constraint_checks= DEFAULT;
+SELECT j, j MEMBER OF ('[{"a":1},{"a":{"b":1}}]') AS m3 FROM t1;
+j	m3
+{"a":1	NULL
+{"a":{"b":x}}	NULL
+Warnings:
+Warning	4037	Unexpected end of JSON text in argument 1 to function 'member of'
+Warning	4038	Syntax error in JSON text in argument 1 to function 'member of' at position 11
+DROP TABLE t1;
+#
+# MDEV-43495 MEMBER OF never matches a non-ASCII JSON candidate in a
+# non-utf8mb4 character set: only the array is converted to utf8mb4
+#
+SET @old_character_set_connection= @@character_set_connection;
+SET character_set_connection= latin1;
+SELECT JSON_EXTRACT(_latin1 0x5B22E9225D, '$[0]') MEMBER OF (_latin1 0x5B22E9225D) AS l1;
+l1
+1
+SELECT JSON_EXTRACT(_latin1 0x5B22E9225D, '$[0]') MEMBER OF (JSON_ARRAY(_latin1 0xE9)) AS l2;
+l2
+1
+SELECT JSON_ARRAY(_latin1 0xE9) MEMBER OF (_latin1 0x5B5B22E9225D5D) AS l3;
+l3
+1
+SELECT JSON_EXTRACT(_latin1 0x5B22E9225D, '$[0]') MEMBER OF (_utf8mb4 0x5B22C3A9225D) AS l4;
+l4
+1
+SELECT JSON_EXTRACT(_latin1 0x5B22E9225D, '$[0]') MEMBER OF ('["\\u00e9"]') AS l5;
+l5
+1
+SELECT JSON_OBJECT(_latin1 0xE9, _latin1 0xE9) MEMBER OF (_latin1 0x5B7B22E9223A22E9227D5D) AS l6;
+l6
+1
+SELECT JSON_EXTRACT(_latin1 0x5B22E9225D, '$[0]') MEMBER OF (_latin1 0x5B22E8225D) AS l7;
+l7
+0
+SELECT JSON_COMPACT(CONVERT('"a"' USING utf16)) MEMBER OF ('["a"]') AS u16;
+u16
+1
+# A binary candidate is read as utf8mb4, as a binary array is
+SELECT JSON_COMPACT(x'7B22C3A9223A317D') MEMBER OF (_utf8mb4 0x5B7B22C3A9223A317D5D) AS b1;
+b1
+1
+SELECT JSON_COMPACT(x'22FF22') MEMBER OF ('["?"]') AS b2;
+b2
+NULL
+Warnings:
+Warning	4035	Broken JSON string in argument 1 to function 'member of' at position 1
+# A JSON column
+CREATE TABLE t1 (id INT, c TEXT CHARACTER SET latin1 CHECK (JSON_VALID(c)), a JSON);
+INSERT INTO t1 VALUES (1, _latin1 0x22E922, _latin1 0x5B22E9225D),
+(2, _latin1 0x7B2261223A5B22E9225D7D, _latin1 0x5B7B2261223A5B22E9225D7D5D),
+(3, NULL, '[null]'), (4, '1', '[1]'), (5, _latin1 0x22E922, '["?"]');
+SELECT id, c MEMBER OF (a) AS m, c NOT MEMBER OF (a) AS n FROM t1;
+id	m	n
+1	1	0
+2	1	0
+3	1	0
+4	1	0
+5	0	1
+DROP TABLE t1;
+# A character that utf8mb4 does not have is an error, not '?'
+CREATE TABLE t1 (c TEXT CHARACTER SET cp1257 CHECK (JSON_VALID(c)));
+SET check_constraint_checks= 0;
+INSERT INTO t1 VALUES (x'22A122');
+SET check_constraint_checks= DEFAULT;
+SELECT HEX(c), c MEMBER OF ('["?"]') AS e1 FROM t1;
+HEX(c)	e1
+22A122	NULL
+Warnings:
+Warning	4035	Broken JSON string in argument 1 to function 'member of' at position 1
+DROP TABLE t1;
+SET character_set_connection= @old_character_set_connection;
+#
+# MDEV-43494 MEMBER OF is treated as null-rejecting although a NULL
+# candidate matches JSON null: rows lost with not_null_range_scan and
+# LEFT JOIN
+#
+CREATE TABLE t1 (a INT, b INT, KEY(a));
+INSERT INTO t1 VALUES (NULL,1),(1,2),(2,3),(NULL,4),(3,5);
+SET optimizer_switch='not_null_range_scan=on';
+SELECT * FROM t1 WHERE a MEMBER OF ('[null,2]');
+a	b
+2	3
+NULL	1
+NULL	4
+SELECT * FROM t1 WHERE a NOT MEMBER OF ('[1,2]');
+a	b
+3	5
+NULL	1
+NULL	4
+SET optimizer_switch=default;
+DROP TABLE t1;
+CREATE TABLE t1 (a INT);
+CREATE TABLE t2 (a INT, b INT, j JSON);
+INSERT INTO t1 VALUES (1),(2),(3);
+INSERT INTO t2 VALUES (1,10,'[10]'),(2,20,NULL);
+# A NULL candidate: the row without a match in t2 is kept
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF ('[null,10]');
+a	b
+1	10
+3	NULL
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b NOT MEMBER OF ('[10]');
+a	b
+2	20
+3	NULL
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF ('[null]') OR t1.a=1;
+a	b
+1	10
+3	NULL
+# A NULL array: the result is NULL, so this is still an inner join
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 10 MEMBER OF (t2.j);
+a	b
+1	10
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 7 NOT MEMBER OF (t2.j);
+a	b
+1	10
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b MEMBER OF (t2.j);
+a	b
+1	10
+SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE (10 MEMBER OF (t2.j)) IS NULL;
+a	b
+2	20
+3	NULL
+EXPLAIN EXTENDED
+SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 7 NOT MEMBER OF (t2.j);
+id	select_type	table	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	t2	ALL	NULL	NULL	NULL	NULL	2	100.00	Using where
+1	SIMPLE	t1	ALL	NULL	NULL	NULL	NULL	3	100.00	Using where; Using join buffer (flat, BNL join)
+Warnings:
+Note	1003	select `test`.`t1`.`a` AS `a` from `test`.`t1` join `test`.`t2` where `test`.`t1`.`a` = `test`.`t2`.`a` and 7 not member of (`test`.`t2`.`j`)
+EXPLAIN EXTENDED
+SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b NOT MEMBER OF ('[10]');
+id	select_type	table	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	t1	ALL	NULL	NULL	NULL	NULL	3	100.00	
+1	SIMPLE	t2	ALL	NULL	NULL	NULL	NULL	2	100.00	Using where; Using join buffer (flat, BNL join)
+Warnings:
+Note	1003	select `test`.`t1`.`a` AS `a` from `test`.`t1` left join `test`.`t2` on(`test`.`t2`.`a` = `test`.`t1`.`a`) where `test`.`t2`.`b` not member of ('[10]')
+DROP TABLE t1, t2;
+#
+# MDEV-43504 (a BETWEEN 1 AND 2) MEMBER OF (j) is stored as
+# a BETWEEN 1 AND (2 MEMBER OF (j)) in views, generated columns and
+# CHECK constraints
+#
+CREATE TABLE t1 (a INT, s VARCHAR(5), j JSON);
+INSERT INTO t1 VALUES (1,'1x','[1,true]'),(2,'2x','[0,false]'),(5,'5','[5,true,false]');
+SELECT a, (a BETWEEN 1 AND 2) MEMBER OF (j) AS b1,
+(a BETWEEN 1 AND 2) NOT MEMBER OF (j) AS b2,
+(s LIKE '1%') MEMBER OF (j) AS l1,
+(s LIKE '1%') NOT MEMBER OF (j) AS l2,
+(s REGEXP 'x') NOT MEMBER OF (j) AS r1,
+(a IN (1,5)) NOT MEMBER OF (j) AS i1,
+(a = 5) MEMBER OF (j) AS e1 FROM t1;
+a	b1	b2	l1	l2	r1	i1	e1
+1	1	0	1	0	0	0	0
+2	0	1	1	0	1	0	1
+5	1	0	1	0	0	0	1
+CREATE VIEW v1 AS SELECT a, (a BETWEEN 1 AND 2) MEMBER OF (j) AS b1,
+(a BETWEEN 1 AND 2) NOT MEMBER OF (j) AS b2,
+(s LIKE '1%') MEMBER OF (j) AS l1,
+(s LIKE '1%') NOT MEMBER OF (j) AS l2,
+(s REGEXP 'x') NOT MEMBER OF (j) AS r1,
+(a IN (1,5)) NOT MEMBER OF (j) AS i1,
+(a = 5) MEMBER OF (j) AS e1 FROM t1;
+SELECT * FROM v1;
+a	b1	b2	l1	l2	r1	i1	e1
+1	1	0	1	0	0	0	0
+2	0	1	1	0	1	0	1
+5	1	0	1	0	0	0	1
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+VIEW_DEFINITION
+select `test`.`t1`.`a` AS `a`,(`test`.`t1`.`a` between 1 and 2) member of (`test`.`t1`.`j`) AS `b1`,(`test`.`t1`.`a` between 1 and 2) not member of (`test`.`t1`.`j`) AS `b2`,(`test`.`t1`.`s` like '1%') member of (`test`.`t1`.`j`) AS `l1`,(`test`.`t1`.`s` like '1%') not member of (`test`.`t1`.`j`) AS `l2`,(`test`.`t1`.`s` regexp 'x') not member of (`test`.`t1`.`j`) AS `r1`,(`test`.`t1`.`a` in (1,5)) not member of (`test`.`t1`.`j`) AS `i1`,(`test`.`t1`.`a` = 5) member of (`test`.`t1`.`j`) AS `e1` from `test`.`t1`
+DROP VIEW v1;
+# MEMBER OF as an operand
+SELECT a, 1 BETWEEN a MEMBER OF (j) AND 1 AS b1,
+1 BETWEEN 0 AND (a NOT MEMBER OF (j)) AS b2,
+(1 BETWEEN 0 AND a) NOT MEMBER OF (j) AS b3,
+'1' LIKE (a NOT MEMBER OF (j)) AS l1,
+(a MEMBER OF (j)) IN (1,2) AS i1,
+1 = (a MEMBER OF (j)) AS e1,
+(a MEMBER OF (j)) + 1 AS p1,
+(a MEMBER OF (j)) NOT MEMBER OF (j) AS m1 FROM t1;
+a	b1	b2	b3	l1	i1	e1	p1	m1
+1	1	0	0	0	1	1	2	0
+2	1	1	1	1	0	0	1	0
+5	1	0	0	0	1	1	2	0
+CREATE VIEW v1 AS SELECT a, 1 BETWEEN a MEMBER OF (j) AND 1 AS b1,
+1 BETWEEN 0 AND (a NOT MEMBER OF (j)) AS b2,
+(1 BETWEEN 0 AND a) NOT MEMBER OF (j) AS b3,
+'1' LIKE (a NOT MEMBER OF (j)) AS l1,
+(a MEMBER OF (j)) IN (1,2) AS i1,
+1 = (a MEMBER OF (j)) AS e1,
+(a MEMBER OF (j)) + 1 AS p1,
+(a MEMBER OF (j)) NOT MEMBER OF (j) AS m1 FROM t1;
+SELECT * FROM v1;
+a	b1	b2	b3	l1	i1	e1	p1	m1
+1	1	0	0	0	1	1	2	0
+2	1	1	1	1	0	0	1	0
+5	1	0	0	0	1	1	2	0
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+VIEW_DEFINITION
+select `test`.`t1`.`a` AS `a`,1 between `test`.`t1`.`a` member of (`test`.`t1`.`j`) and 1 AS `b1`,1 between 0 and `test`.`t1`.`a` not member of (`test`.`t1`.`j`) AS `b2`,(1 between 0 and `test`.`t1`.`a`) not member of (`test`.`t1`.`j`) AS `b3`,'1' like (`test`.`t1`.`a` not member of (`test`.`t1`.`j`)) AS `l1`,`test`.`t1`.`a` member of (`test`.`t1`.`j`) in (1,2) AS `i1`,1 = `test`.`t1`.`a` member of (`test`.`t1`.`j`) AS `e1`,(`test`.`t1`.`a` member of (`test`.`t1`.`j`)) + 1 AS `p1`,(`test`.`t1`.`a` member of (`test`.`t1`.`j`)) not member of (`test`.`t1`.`j`) AS `m1` from `test`.`t1`
+DROP VIEW v1;
+# Generated columns
+CREATE TABLE t2 (a INT, s VARCHAR(5), j JSON,
+v1 INT AS ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+v2 INT AS ((s LIKE '1%') NOT MEMBER OF (j)) STORED);
+INSERT INTO t2 (a, s, j) SELECT a, s, j FROM t1;
+FLUSH TABLES;
+SELECT a, v1, v2 FROM t2;
+a	v1	v2
+1	1	0
+2	0	0
+5	1	0
+SHOW CREATE TABLE t2;
+Table	Create Table
+t2	CREATE TABLE `t2` (
+  `a` int(11) DEFAULT NULL,
+  `s` varchar(5) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  `v1` int(11) GENERATED ALWAYS AS ((`a` between 1 and 2) member of (`j`)) VIRTUAL,
+  `v2` int(11) GENERATED ALWAYS AS ((`s` like '1%') not member of (`j`)) STORED
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+# CHECK constraints
+CREATE TABLE t3 (a INT, s VARCHAR(5), j JSON,
+CHECK ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+CHECK ((s LIKE '1%') NOT MEMBER OF (j)));
+SHOW CREATE TABLE t3;
+Table	Create Table
+t3	CREATE TABLE `t3` (
+  `a` int(11) DEFAULT NULL,
+  `s` varchar(5) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  CONSTRAINT `CONSTRAINT_1` CHECK ((`a` between 1 and 2) member of (`j`)),
+  CONSTRAINT `CONSTRAINT_2` CHECK ((`s` like '1%') not member of (`j`))
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+FLUSH TABLES;
+INSERT INTO t3 VALUES (1,'2','[true]');
+INSERT INTO t3 VALUES (5,'2','[true]');
+ERROR 23000: CONSTRAINT `CONSTRAINT_1` failed for `test`.`t3`
+INSERT INTO t3 VALUES (1,'1','[true]');
+ERROR 23000: CONSTRAINT `CONSTRAINT_2` failed for `test`.`t3`
+SELECT * FROM t3;
+a	s	j
+1	2	[true]
+DROP TABLE t1, t2, t3;

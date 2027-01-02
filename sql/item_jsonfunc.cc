@@ -1091,7 +1091,7 @@ bool Item_func_member_of_candidate::fix_length_and_dec(THD *thd)
   if (Item_func_json_quote::fix_length_and_dec(thd))
     return TRUE;
   /*
-    A JSON-typed candidate is returned as is.  SQL NULL is returned as the
+    A JSON-typed candidate keeps its length.  SQL NULL is returned as the
     4-character literal null and a boolean as true or false, which must fit
     even when the argument length is shorter (e.g. a NULL literal or TRUE).
   */
@@ -1116,9 +1116,21 @@ String *Item_func_member_of_candidate::val_str(String *str)
       err= str->copy(STRING_WITH_LEN("false"), &my_charset_utf8mb4_bin);
     res= err ? NULL : str;
   }
+  else if (json_passthrough)
+  {
+    uint errors;
+    res= args[0]->val_str(&tmp_s);
+    /*
+      JSON_CONTAINS compares bytes, so convert the candidate to utf8mb4, as
+      the array is.  Binary is only marked as utf8mb4.  A value that cannot be
+      converted is returned as is, for JSON_CONTAINS to report the character.
+    */
+    if (res && !my_charset_same(res->charset(), &my_charset_utf8mb4_bin) &&
+        !str->copy(res, &my_charset_utf8mb4_bin, &errors) && !errors)
+      res= str;
+  }
   else
-    res= json_passthrough ? args[0]->val_str(&tmp_s)
-                          : Item_func_json_quote::val_str(str);
+    res= Item_func_json_quote::val_str(str);
   if (args[0]->null_value)
   {
     if (str->copy(STRING_WITH_LEN("null"), &my_charset_utf8mb4_bin))
@@ -1743,6 +1755,78 @@ bool Item_func_json_contains::json_array_eq(json_engine_t *a, json_engine_t *b)
   return (loc_a.state == JST_ARRAY_END && loc_b.state == JST_ARRAY_END);
 }
 
+
+/*
+  Move a, at the start of an object, to the value of the key that is in
+  [k_start, k_end) of the object b.  JSON allows to repeat a key, then the
+  same occurrence of it is found: the 2nd one in a for the 2nd one in b.
+*/
+static bool find_same_key(json_engine_t *a, json_engine_t b,
+                          const uchar *k_start, const uchar *k_end)
+{
+  json_string_t key_a, key_b;
+  json_string_set_cs(&key_a, b.s.cs);
+  json_string_set_cs(&key_b, b.s.cs);
+
+  for (;;)
+  {
+    json_string_set_str(&key_a, k_start, k_end);
+    json_string_set_str(&key_b, k_start, k_end);
+    if (!find_key_in_object(a, &key_a) || !find_key_in_object(&b, &key_b))
+      return false;
+    if (b.s.c_str > k_end)
+      return true;
+    if (json_skip_key(a) || json_skip_key(&b))
+      return false;
+  }
+}
+
+
+/* Objects are equal if they have the same keys and values, in any order */
+bool Item_func_json_contains::json_object_eq(json_engine_t *a, json_engine_t *b)
+{
+  json_engine_t loc_a= *a, loc_b= *b;
+  bool res= false;
+
+  /* Recursive for nested objects, through json_value_eq() */
+  if (check_stack_overrun(current_thd, STACK_MIN_SIZE, NULL))
+    return false;                               // The error is already set
+
+  /* loc_a only counts the keys, val_a is at the same key as loc_b */
+  while (json_scan_next(&loc_a) == 0 && json_scan_next(&loc_b) == 0)
+  {
+    json_engine_t val_a= *a;
+    const uchar *k_start= loc_b.s.c_str, *k_end;
+
+    if (loc_a.state != JST_KEY || loc_b.state != JST_KEY)
+    {
+      res= loc_a.state == loc_b.state;
+      break;
+    }
+
+    do
+    {
+      k_end= loc_b.s.c_str;
+    } while (json_read_keyname_chr(&loc_b) == 0);
+
+    /*
+      Find the key before loc_b enters the value: copies of a json_engine_t
+      share its stack, so only one of them can be at a deeper level.
+    */
+    if (loc_b.s.error || !find_same_key(&val_a, *b, k_start, k_end) ||
+        json_read_value(&val_a) || json_read_value(&loc_b) ||
+        !json_value_eq(&val_a, &loc_b) ||
+        json_skip_key(&loc_a) ||
+        (!json_value_scalar(&loc_b) && json_skip_level(&loc_b)))
+      break;
+  }
+
+  if (loc_b.s.error)
+    b->s= loc_b.s;                              // For the warning
+  return res;
+}
+
+
 bool Item_func_json_contains::json_value_eq(json_engine_t *a, json_engine_t *b)
 {
   if (a->value_type != b->value_type)
@@ -1766,7 +1850,7 @@ bool Item_func_json_contains::json_value_eq(json_engine_t *a, json_engine_t *b)
   case JSON_VALUE_ARRAY:
     return json_array_eq(a, b);
   case JSON_VALUE_OBJECT:
-    return check_contains(a, b);
+    return json_object_eq(a, b);
   case JSON_VALUE_TRUE:
   case JSON_VALUE_FALSE:
   case JSON_VALUE_NULL:
@@ -1803,6 +1887,12 @@ int Item_func_json_contains::check_contains(json_engine_t *js,
     if (value->value_type != JSON_VALUE_OBJECT)
     {
       return FALSE;
+    }
+
+    if (member_of)
+    {
+      bool eq= json_object_eq(js, value);
+      return !json_skip_level(js) && eq;
     }
 
     loc_js= *js;
@@ -7106,6 +7196,10 @@ void Item_func_member_of::update_used_tables()
 
 void Item_func_member_of::print(String *str, enum_query_type query_type)
 {
+  /*
+    Also put LIKE, IN etc. in parentheses, although they have the same
+    precedence: a LIKE b NOT MEMBER OF (c) is a LIKE (b NOT MEMBER OF (c)).
+  */
   args[0]->print_parenthesised(str, query_type, higher_precedence());
   if (negated)
     str->append(STRING_WITH_LEN(" not"));

@@ -266,7 +266,8 @@ protected:
   JSON_QUOTE() in two ways:
   - SQL NULL becomes the JSON null literal, so that
     NULL MEMBER OF ('[null]') is 1;
-  - a JSON-typed candidate is already a JSON value and is returned as is.
+  - a JSON-typed candidate is already a JSON value and is only converted to
+    utf8mb4.
 */
 class Item_func_member_of_candidate: public Item_func_json_quote
 {
@@ -406,6 +407,7 @@ protected:
   { return get_item_copy<Item_func_json_contains>(thd, this); }
   bool json_value_eq(json_engine_t *a, json_engine_t *b);
   bool json_array_eq(json_engine_t *a, json_engine_t *b);
+  bool json_object_eq(json_engine_t *a, json_engine_t *b);
   int check_contains(json_engine_t *je, json_engine_t *ve);
 };
 
@@ -1197,7 +1199,7 @@ public:
   void print(String *str, enum_query_type query_type) override;
   /* Item_func_opt_neg::eq() tells functions apart by functype() */
   enum Functype functype() const override { return MEMBER_OF_FUNC; }
-  enum precedence precedence() const override { return CMP_PRECEDENCE; }
+  enum precedence precedence() const override { return IN_PRECEDENCE; }
   LEX_CSTRING func_name_cstring() const override
   {
     static LEX_CSTRING name=     {STRING_WITH_LEN("member of") };
@@ -1214,6 +1216,18 @@ public:
   Item *propagate_equal_fields(THD *thd, const Context &ctx,
                                COND_EQUAL *cond) override;
   void update_used_tables() override;
+  /*
+    Only a NULL array gives NULL.  A NULL candidate is compared as the JSON
+    null, so the result can be true for it.
+  */
+  table_map not_null_tables() const override
+  { return args[1]->not_null_tables(); }
+  bool find_not_null_fields(table_map allowed) override
+  {
+    if (!(~allowed & used_tables()))
+      args[1]->find_not_null_fields(allowed);
+    return false;
+  }
 };
 
 
