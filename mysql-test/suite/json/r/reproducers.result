@@ -625,3 +625,110 @@ id	select_type	table	type	possible_keys	key	key_len	ref	rows	filtered	Extra
 Warnings:
 Note	1003	select `test`.`t1`.`a` AS `a` from `test`.`t1` left join `test`.`t2` on(`test`.`t2`.`a` = `test`.`t1`.`a`) where `test`.`t2`.`b` not member of ('[10]')
 DROP TABLE t1, t2;
+#
+# MDEV-43504 (a BETWEEN 1 AND 2) MEMBER OF (j) is stored as
+# a BETWEEN 1 AND (2 MEMBER OF (j)) in views, generated columns and
+# CHECK constraints
+#
+CREATE TABLE t1 (a INT, s VARCHAR(5), j JSON);
+INSERT INTO t1 VALUES (1,'1x','[1,true]'),(2,'2x','[0,false]'),(5,'5','[5,true,false]');
+SELECT a, (a BETWEEN 1 AND 2) MEMBER OF (j) AS b1,
+(a BETWEEN 1 AND 2) NOT MEMBER OF (j) AS b2,
+(s LIKE '1%') MEMBER OF (j) AS l1,
+(s LIKE '1%') NOT MEMBER OF (j) AS l2,
+(s REGEXP 'x') NOT MEMBER OF (j) AS r1,
+(a IN (1,5)) NOT MEMBER OF (j) AS i1,
+(a = 5) MEMBER OF (j) AS e1 FROM t1;
+a	b1	b2	l1	l2	r1	i1	e1
+1	1	0	1	0	0	0	0
+2	0	1	1	0	1	0	1
+5	1	0	1	0	0	0	1
+CREATE VIEW v1 AS SELECT a, (a BETWEEN 1 AND 2) MEMBER OF (j) AS b1,
+(a BETWEEN 1 AND 2) NOT MEMBER OF (j) AS b2,
+(s LIKE '1%') MEMBER OF (j) AS l1,
+(s LIKE '1%') NOT MEMBER OF (j) AS l2,
+(s REGEXP 'x') NOT MEMBER OF (j) AS r1,
+(a IN (1,5)) NOT MEMBER OF (j) AS i1,
+(a = 5) MEMBER OF (j) AS e1 FROM t1;
+SELECT * FROM v1;
+a	b1	b2	l1	l2	r1	i1	e1
+1	1	0	1	0	0	0	0
+2	0	1	1	0	1	0	1
+5	1	0	1	0	0	0	1
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+VIEW_DEFINITION
+select `test`.`t1`.`a` AS `a`,(`test`.`t1`.`a` between 1 and 2) member of (`test`.`t1`.`j`) AS `b1`,(`test`.`t1`.`a` between 1 and 2) not member of (`test`.`t1`.`j`) AS `b2`,(`test`.`t1`.`s` like '1%') member of (`test`.`t1`.`j`) AS `l1`,(`test`.`t1`.`s` like '1%') not member of (`test`.`t1`.`j`) AS `l2`,(`test`.`t1`.`s` regexp 'x') not member of (`test`.`t1`.`j`) AS `r1`,(`test`.`t1`.`a` in (1,5)) not member of (`test`.`t1`.`j`) AS `i1`,(`test`.`t1`.`a` = 5) member of (`test`.`t1`.`j`) AS `e1` from `test`.`t1`
+DROP VIEW v1;
+# MEMBER OF as an operand
+SELECT a, 1 BETWEEN a MEMBER OF (j) AND 1 AS b1,
+1 BETWEEN 0 AND (a NOT MEMBER OF (j)) AS b2,
+(1 BETWEEN 0 AND a) NOT MEMBER OF (j) AS b3,
+'1' LIKE (a NOT MEMBER OF (j)) AS l1,
+(a MEMBER OF (j)) IN (1,2) AS i1,
+1 = (a MEMBER OF (j)) AS e1,
+(a MEMBER OF (j)) + 1 AS p1,
+(a MEMBER OF (j)) NOT MEMBER OF (j) AS m1 FROM t1;
+a	b1	b2	b3	l1	i1	e1	p1	m1
+1	1	0	0	0	1	1	2	0
+2	1	1	1	1	0	0	1	0
+5	1	0	0	0	1	1	2	0
+CREATE VIEW v1 AS SELECT a, 1 BETWEEN a MEMBER OF (j) AND 1 AS b1,
+1 BETWEEN 0 AND (a NOT MEMBER OF (j)) AS b2,
+(1 BETWEEN 0 AND a) NOT MEMBER OF (j) AS b3,
+'1' LIKE (a NOT MEMBER OF (j)) AS l1,
+(a MEMBER OF (j)) IN (1,2) AS i1,
+1 = (a MEMBER OF (j)) AS e1,
+(a MEMBER OF (j)) + 1 AS p1,
+(a MEMBER OF (j)) NOT MEMBER OF (j) AS m1 FROM t1;
+SELECT * FROM v1;
+a	b1	b2	b3	l1	i1	e1	p1	m1
+1	1	0	0	0	1	1	2	0
+2	1	1	1	1	0	0	1	0
+5	1	0	0	0	1	1	2	0
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+VIEW_DEFINITION
+select `test`.`t1`.`a` AS `a`,1 between `test`.`t1`.`a` member of (`test`.`t1`.`j`) and 1 AS `b1`,1 between 0 and `test`.`t1`.`a` not member of (`test`.`t1`.`j`) AS `b2`,(1 between 0 and `test`.`t1`.`a`) not member of (`test`.`t1`.`j`) AS `b3`,'1' like (`test`.`t1`.`a` not member of (`test`.`t1`.`j`)) AS `l1`,`test`.`t1`.`a` member of (`test`.`t1`.`j`) in (1,2) AS `i1`,1 = `test`.`t1`.`a` member of (`test`.`t1`.`j`) AS `e1`,(`test`.`t1`.`a` member of (`test`.`t1`.`j`)) + 1 AS `p1`,(`test`.`t1`.`a` member of (`test`.`t1`.`j`)) not member of (`test`.`t1`.`j`) AS `m1` from `test`.`t1`
+DROP VIEW v1;
+# Generated columns
+CREATE TABLE t2 (a INT, s VARCHAR(5), j JSON,
+v1 INT AS ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+v2 INT AS ((s LIKE '1%') NOT MEMBER OF (j)) STORED);
+INSERT INTO t2 (a, s, j) SELECT a, s, j FROM t1;
+FLUSH TABLES;
+SELECT a, v1, v2 FROM t2;
+a	v1	v2
+1	1	0
+2	0	0
+5	1	0
+SHOW CREATE TABLE t2;
+Table	Create Table
+t2	CREATE TABLE `t2` (
+  `a` int(11) DEFAULT NULL,
+  `s` varchar(5) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  `v1` int(11) GENERATED ALWAYS AS ((`a` between 1 and 2) member of (`j`)) VIRTUAL,
+  `v2` int(11) GENERATED ALWAYS AS ((`s` like '1%') not member of (`j`)) STORED
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+# CHECK constraints
+CREATE TABLE t3 (a INT, s VARCHAR(5), j JSON,
+CHECK ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+CHECK ((s LIKE '1%') NOT MEMBER OF (j)));
+SHOW CREATE TABLE t3;
+Table	Create Table
+t3	CREATE TABLE `t3` (
+  `a` int(11) DEFAULT NULL,
+  `s` varchar(5) DEFAULT NULL,
+  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),
+  CONSTRAINT `CONSTRAINT_1` CHECK ((`a` between 1 and 2) member of (`j`)),
+  CONSTRAINT `CONSTRAINT_2` CHECK ((`s` like '1%') not member of (`j`))
+) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+FLUSH TABLES;
+INSERT INTO t3 VALUES (1,'2','[true]');
+INSERT INTO t3 VALUES (5,'2','[true]');
+ERROR 23000: CONSTRAINT `CONSTRAINT_1` failed for `test`.`t3`
+INSERT INTO t3 VALUES (1,'1','[true]');
+ERROR 23000: CONSTRAINT `CONSTRAINT_2` failed for `test`.`t3`
+SELECT * FROM t3;
+a	s	j
+1	2	[true]
+DROP TABLE t1, t2, t3;

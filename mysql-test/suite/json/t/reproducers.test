@@ -389,3 +389,59 @@ SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE 7 NOT MEMBER OF (t2.j);
 EXPLAIN EXTENDED
 SELECT t1.a FROM t1 LEFT JOIN t2 ON t1.a=t2.a WHERE t2.b NOT MEMBER OF ('[10]');
 DROP TABLE t1, t2;
+
+--echo #
+--echo # MDEV-43504 (a BETWEEN 1 AND 2) MEMBER OF (j) is stored as
+--echo # a BETWEEN 1 AND (2 MEMBER OF (j)) in views, generated columns and
+--echo # CHECK constraints
+--echo #
+CREATE TABLE t1 (a INT, s VARCHAR(5), j JSON);
+# true and false, as the result of BETWEEN, LIKE etc. is a JSON boolean
+INSERT INTO t1 VALUES (1,'1x','[1,true]'),(2,'2x','[0,false]'),(5,'5','[5,true,false]');
+let $q= SELECT a, (a BETWEEN 1 AND 2) MEMBER OF (j) AS b1,
+       (a BETWEEN 1 AND 2) NOT MEMBER OF (j) AS b2,
+       (s LIKE '1%') MEMBER OF (j) AS l1,
+       (s LIKE '1%') NOT MEMBER OF (j) AS l2,
+       (s REGEXP 'x') NOT MEMBER OF (j) AS r1,
+       (a IN (1,5)) NOT MEMBER OF (j) AS i1,
+       (a = 5) MEMBER OF (j) AS e1 FROM t1;
+eval $q;
+eval CREATE VIEW v1 AS $q;
+SELECT * FROM v1;
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+DROP VIEW v1;
+--echo # MEMBER OF as an operand
+let $q= SELECT a, 1 BETWEEN a MEMBER OF (j) AND 1 AS b1,
+       1 BETWEEN 0 AND (a NOT MEMBER OF (j)) AS b2,
+       (1 BETWEEN 0 AND a) NOT MEMBER OF (j) AS b3,
+       '1' LIKE (a NOT MEMBER OF (j)) AS l1,
+       (a MEMBER OF (j)) IN (1,2) AS i1,
+       1 = (a MEMBER OF (j)) AS e1,
+       (a MEMBER OF (j)) + 1 AS p1,
+       (a MEMBER OF (j)) NOT MEMBER OF (j) AS m1 FROM t1;
+eval $q;
+eval CREATE VIEW v1 AS $q;
+SELECT * FROM v1;
+SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA='test' AND TABLE_NAME='v1';
+DROP VIEW v1;
+--echo # Generated columns
+CREATE TABLE t2 (a INT, s VARCHAR(5), j JSON,
+                 v1 INT AS ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+                 v2 INT AS ((s LIKE '1%') NOT MEMBER OF (j)) STORED);
+INSERT INTO t2 (a, s, j) SELECT a, s, j FROM t1;
+FLUSH TABLES;
+SELECT a, v1, v2 FROM t2;
+SHOW CREATE TABLE t2;
+--echo # CHECK constraints
+CREATE TABLE t3 (a INT, s VARCHAR(5), j JSON,
+                 CHECK ((a BETWEEN 1 AND 2) MEMBER OF (j)),
+                 CHECK ((s LIKE '1%') NOT MEMBER OF (j)));
+SHOW CREATE TABLE t3;
+FLUSH TABLES;
+INSERT INTO t3 VALUES (1,'2','[true]');
+--error ER_CONSTRAINT_FAILED
+INSERT INTO t3 VALUES (5,'2','[true]');
+--error ER_CONSTRAINT_FAILED
+INSERT INTO t3 VALUES (1,'1','[true]');
+SELECT * FROM t3;
+DROP TABLE t1, t2, t3;

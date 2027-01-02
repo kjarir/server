@@ -7196,6 +7196,10 @@ void Item_func_member_of::update_used_tables()
 
 void Item_func_member_of::print(String *str, enum_query_type query_type)
 {
+  /*
+    Also put LIKE, IN etc. in parentheses, although they have the same
+    precedence: a LIKE b NOT MEMBER OF (c) is a LIKE (b NOT MEMBER OF (c)).
+  */
   args[0]->print_parenthesised(str, query_type, higher_precedence());
   if (negated)
     str->append(STRING_WITH_LEN(" not"));
